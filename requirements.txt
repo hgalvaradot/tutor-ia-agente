@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+anthropic
+python-dotenv
+python-multipart
+pypdf
+pytest
+httpx
+pyjwt
+python-docx
