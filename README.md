@@ -30,10 +30,9 @@ uvicorn app.main:app --reload
 2. Ya trae el entorno (`base_url`, `estudiante_id`) y 15 peticiones listas (00 = login en el admin, 13 = streaming, 14 = chat con token).
 3. Corre la **02**, copia el `id_historial` de la respuesta y pégalo en la 03, 08 y 09.
 
-**Autenticación:** el agente valida el JWT que entrega el Microservicio Administrativo
-(`POST :8080/api/v1/auth/login`) usando el mismo `JWT_SECRET`. Se manda como `Authorization: Bearer <token>`.
-Para probar sin login, las peticiones traen `X-Estudiante-Id` (se desactiva con `PERMITIR_HEADER_DEV=false`).
-Con login: corre la **00**, copia el `accessToken` en la variable `token` del entorno y usa la **14**.
+**Autenticación:** el agente valida el access token de Auth0 (`Authorization: Bearer <token>`).
+Para probar sin login, usa `X-Estudiante-Id` (se desactiva con `PERMITIR_HEADER_DEV=false`).
+La petición **00** de Insomnia (login anterior del administrativo) ya no aplica.
 
 La guía para el equipo de frontend y administrativo está en **`INTEGRACION.md`**.
 
@@ -44,7 +43,7 @@ app/
 ├── main.py              # arranca FastAPI, CORS para el Angular
 ├── config.py            # lee el .env
 ├── schemas.py           # JSON de entrada/salida (contrato con el frontend)
-├── deps.py              # valida el JWT del Microservicio Administrativo
+├── deps.py              # valida el token de Auth0
 ├── llm/                 # PATRÓN STRATEGY
 │   ├── base.py          #   IAgentModelStrategy (interfaz)
 │   ├── claude.py        #   ClaudeStrategy
@@ -133,3 +132,11 @@ pytest -v
 3. Cambiar `historial.py` por MongoDB.
 4. Perfil real del estudiante desde el administrativo (endpoints `/internal/*` de su Fase 6).
 5. Publicar eventos en RabbitMQ (`TutorHumanoSolicitado`, `PreguntaRespondida`).
+
+## Docker
+
+```bash
+docker build -t tutor-ia-agente .
+docker run --env-file .env -p 8000:8000 tutor-ia-agente
+```
+En producción pon `PERMITIR_HEADER_DEV=false`.

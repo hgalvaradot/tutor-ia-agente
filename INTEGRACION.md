@@ -5,26 +5,15 @@ El agente corre en `http://localhost:8000`. Documentación interactiva: `http://
 
 ---
 
-## 1. Autenticación (el mismo token del administrativo)
+## 1. Autenticación (Auth0)
 
-El alumno inicia sesión **una sola vez** en el administrativo y el mismo token sirve para el agente.
+El frontend manda al agente el mismo access token de Auth0 que usa con el administrativo:
+`Authorization: Bearer <accessToken>`. En Angular basta con agregar la URL del agente a
+`httpInterceptor.allowedList` en `app.config.ts`.
 
-```
-1. Angular  → POST http://localhost:8080/api/v1/auth/login  { email, password }
-2. Admin    → { accessToken, tokenType: "Bearer", expiresIn, user }
-3. Angular  → guarda accessToken
-4. Angular  → POST http://localhost:8000/api/v1/ia/chat/mensaje
-              Authorization: Bearer <accessToken>
-5. Agente   → valida el token con el mismo JWT_SECRET (HS256, issuer "iatutoreduadmin")
-```
-
-- El agente usa el `sub` del token (**id de usuario**) para separar conversaciones y archivos de cada alumno.
-- Roles permitidos: `ESTUDIANTE` y `ADMIN`. Otro rol recibe **403**.
-- Token vencido, mal firmado o de otro emisor: **401**. El frontend debe mandar al login.
-
-### Para el administrativo
-- **Mismo `JWT_SECRET`** en los dos servicios (variable de entorno, mínimo 32 caracteres).
-- **CORS:** el administrativo todavía no tiene CORS, así que el login desde `http://localhost:4200` va a ser bloqueado por el navegador. El agente ya permite ese origen.
+- El agente valida firma RS256 (JWKS), issuer, audience y expiración.
+- Roles permitidos: `ESTUDIANTE` y `ADMIN` (claim `https://api.iatutoredu.com/roles`). Otro rol recibe **403**.
+- Usa el `sub` de Auth0 para separar conversaciones y archivos de cada alumno.
 
 ### Para pruebas sin login
 Mientras no esté el login, se puede mandar `X-Estudiante-Id: <cualquier id>` en lugar del token.

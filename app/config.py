@@ -21,9 +21,10 @@ MAX_CARACTERES_ARCHIVO_COMPLETO = 12000
 # Origen del frontend en Angular (para CORS)
 FRONTEND_ORIGINS = os.getenv("FRONTEND_ORIGINS", "http://localhost:4200").split(",")
 
-# JWT del Microservicio Administrativo (mismo valor que su JWT_SECRET)
-JWT_SECRET = os.getenv("JWT_SECRET", "")
-JWT_ISSUER = os.getenv("JWT_ISSUER", "iatutoreduadmin")
+# Auth0: mismos valores que usa el Microservicio Administrativo (no son secretos)
+AUTH0_ISSUER_URI = os.getenv("AUTH0_ISSUER_URI") or "https://dev-6uiton058obgdwka.us.auth0.com/"
+AUTH0_AUDIENCE = os.getenv("AUTH0_AUDIENCE") or "https://api.iatutoredu.com"
+AUTH0_ROLES_CLAIM = os.getenv("AUTH0_ROLES_CLAIM") or "https://api.iatutoredu.com/roles"
 # Permite X-Estudiante-Id para pruebas en Insomnia (poner false en producción)
 PERMITIR_HEADER_DEV = os.getenv("PERMITIR_HEADER_DEV", "true").lower() == "true"
 

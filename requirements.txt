@@ -6,5 +6,5 @@ python-multipart
 pypdf
 pytest
 httpx
-pyjwt
+pyjwt[crypto]
 python-docx

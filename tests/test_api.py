@@ -7,7 +7,6 @@ import os
 import tempfile
 
 os.environ["LLM_PROVIDER"] = "mock"
-os.environ["JWT_SECRET"] = "secreto-de-pruebas-de-al-menos-32-bytes!!"
 os.environ["HISTORIAL_DB"] = os.path.join(tempfile.mkdtemp(), "test.db")
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -134,48 +133,58 @@ def test_streaming_no_filtra_etiqueta_escalar(monkeypatch):
     assert "ESCALAR" not in conv["mensajes"][-1]["contenido"]
 
 
-# ------------------------------------------------------------ JWT del admin
+# ------------------------------------------------------------ tokens de Auth0
 import time  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
 
 import jwt as pyjwt  # noqa: E402
+import pytest  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
+
+from app import config, deps  # noqa: E402
+
+LLAVE = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+OTRA_LLAVE = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
-def token(sub="7", roles=("ESTUDIANTE",), secreto=None, exp=1800, iss="iatutoreduadmin"):
-    """Firma un token igual que JwtTokenAdapter.java del administrativo."""
-    ahora = int(time.time())
-    claims = {"iss": iss, "iat": ahora, "exp": ahora + exp, "sub": sub,
-              "email": "alumno@test.com", "roles": list(roles)}
-    return pyjwt.encode(claims, secreto or os.environ["JWT_SECRET"], algorithm="HS256")
+@pytest.fixture(autouse=True)
+def auth0_simulado(monkeypatch):
+    publica = SimpleNamespace(key=LLAVE.public_key())
+    monkeypatch.setattr(deps.jwks, "get_signing_key_from_jwt", lambda _: publica)
 
 
-def chat_con(tok, pregunta="¿Qué es una derivada?"):
-    return client.post("/api/v1/ia/chat/mensaje", headers={"Authorization": f"Bearer {tok}"},
-                       json={"pregunta": pregunta})
+def token(roles=("ESTUDIANTE",), llave=LLAVE, exp=1800, iss=None, aud=None):
+    claims = {"sub": "auth0|abc123", "exp": int(time.time()) + exp,
+              "iss": iss or config.AUTH0_ISSUER_URI,
+              "aud": [aud or config.AUTH0_AUDIENCE, "https://otro/userinfo"],
+              config.AUTH0_ROLES_CLAIM: list(roles)}
+    return pyjwt.encode(claims, llave, algorithm="RS256")
 
 
-def test_jwt_valido_del_admin():
-    r = chat_con(token(sub="7"))
-    assert r.status_code == 200
-    idh = r.json()["id_historial"]
-    # la conversación queda a nombre del usuario 7 del token
-    assert client.get(f"/api/v1/ia/chat/historial/{idh}", headers={"X-Estudiante-Id": "7"}).status_code == 200
+def con_token(t):
+    return client.post("/api/v1/ia/chat/mensaje", headers={"Authorization": f"Bearer {t}"},
+                       json={"pregunta": "¿Qué es una derivada?"})
 
 
-def test_jwt_expirado():
-    r = chat_con(token(exp=-10))
-    assert r.status_code == 401 and "expir" in r.json()["detail"]
+def test_token_valido():
+    assert con_token(token()).status_code == 200
 
 
-def test_jwt_firmado_con_otro_secreto():
-    assert chat_con(token(secreto="otro-secreto-cualquiera-de-32-bytes-o-mas")).status_code == 401
+@pytest.mark.parametrize("malo", [
+    {"exp": -10}, {"llave": OTRA_LLAVE}, {"iss": "https://otro.auth0.com/"}, {"aud": "https://otra-api"},
+])
+def test_token_rechazado(malo):
+    assert con_token(token(**malo)).status_code == 401
 
 
-def test_jwt_de_otro_emisor():
-    assert chat_con(token(iss="hacker")).status_code == 401
+@pytest.mark.parametrize("roles", [("TUTOR",), ()])
+def test_token_sin_rol_permitido(roles):
+    assert con_token(token(roles=roles)).status_code == 403
 
 
-def test_jwt_rol_no_estudiante():
-    assert chat_con(token(roles=("TUTOR",))).status_code == 403
+def test_token_hs256_rechazado():
+    t = pyjwt.encode({"sub": "7"}, "secreto-de-pruebas-de-al-menos-32-bytes!!", algorithm="HS256")
+    assert con_token(t).status_code == 401
 
 
 def test_authorization_mal_formado():
@@ -340,3 +349,56 @@ def test_seguimiento_de_platica_sobre_el_archivo():
     d2 = client.post("/api/v1/ia/chat/mensaje", headers={"X-Estudiante-Id": "est-seg"},
                      json={"pregunta": "¿y el que sigue?", "id_historial": d1["id_historial"]}).json()
     assert [f["titulo"] for f in d2["fuentes"]] == ["tarea.txt"]
+
+
+# ------------------------------------------------------------ respaldo HTTP sin el SDK
+import asyncio  # noqa: E402
+
+import httpx  # noqa: E402
+
+from app.llm.claude_http import ClaudeHTTPStrategy  # noqa: E402
+
+MENSAJES = [{"role": "user", "content": "hola"}]
+
+
+def estrategia_http(*respuestas):
+    pendientes, peticiones = list(respuestas), []
+
+    def responder(request):
+        peticiones.append(request)
+        return pendientes.pop(0)
+
+    return ClaudeHTTPStrategy(transport=httpx.MockTransport(responder)), peticiones
+
+
+def test_http_texto_y_reintento():
+    ok = httpx.Response(200, json={"content": [{"type": "text", "text": "Hola"}]})
+    e, peticiones = estrategia_http(httpx.Response(529), ok)
+    assert asyncio.run(e.generar("s", MENSAJES)) == "Hola"
+    assert len(peticiones) == 2 and "x-api-key" in peticiones[0].headers
+
+
+def test_http_error():
+    e, _ = estrategia_http(httpx.Response(401, text="invalid x-api-key"))
+    with pytest.raises(RuntimeError, match="401"):
+        asyncio.run(e.generar("s", MENSAJES))
+
+
+def test_http_salida_estructurada():
+    r = httpx.Response(200, json={"content": [{"type": "tool_use", "input": {"a": 1}}]})
+    e, peticiones = estrategia_http(r)
+    assert asyncio.run(e.generar_json("s", MENSAJES, "quiz", {"type": "object"})) == {"a": 1}
+    assert json.loads(peticiones[0].content)["tool_choice"] == {"type": "tool", "name": "quiz"}
+
+
+def test_http_streaming():
+    cuerpo = "".join(
+        f'data: {{"type": "content_block_delta", "delta": {{"type": "text_delta", "text": "{t}"}}}}\n\n'
+        for t in ("Ho", "la"))
+    e, _ = estrategia_http(httpx.Response(200, text=cuerpo))
+
+    async def juntar():
+        return "".join([t async for t in e.generar_stream("s", MENSAJES)])
+
+    assert asyncio.run(juntar()) == "Hola"
+
