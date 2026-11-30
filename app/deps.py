@@ -1,9 +1,8 @@
 """Identificación del estudiante en cada petición.
 
-Forma principal: el token JWT que entrega el Microservicio Administrativo
-en POST /api/v1/auth/login (puerto 8080). El agente lo valida con el MISMO
-JWT_SECRET (HS256), así el alumno inicia sesión una sola vez y el token
-sirve para ambos microservicios.
+Forma principal: el access token de Auth0 que manda el frontend. Se valida
+igual que en el Microservicio Administrativo: firma RS256 con las llaves
+públicas del tenant (JWKS), issuer, audience y rol.
 
     Authorization: Bearer <accessToken>
 
@@ -15,29 +14,38 @@ from fastapi import Header, HTTPException
 
 from app import config
 
+# Descarga las llaves públicas al validar el primer token y las guarda en caché.
+jwks = jwt.PyJWKClient(config.AUTH0_ISSUER_URI.rstrip("/") + "/.well-known/jwks.json")
 
-async def estudiante_actual(
+
+def _validar_token(token: str) -> dict:
+    try:
+        llave = jwks.get_signing_key_from_jwt(token).key
+        return jwt.decode(token, llave, algorithms=["RS256"],
+                          issuer=config.AUTH0_ISSUER_URI, audience=config.AUTH0_AUDIENCE,
+                          options={"require": ["sub", "exp", "iss", "aud"]})
+    except jwt.PyJWKClientConnectionError:
+        raise HTTPException(503, "No se pudo contactar a Auth0 para validar el token")
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(401, "El token expiró, vuelve a iniciar sesión")
+    except jwt.PyJWTError:
+        raise HTTPException(401, "Token inválido")
+
+
+# Es `def` (no `async`) para que la descarga de llaves no bloquee el servidor.
+def estudiante_actual(
     authorization: str | None = Header(None),
     x_estudiante_id: str | None = Header(None, alias="X-Estudiante-Id"),
 ) -> str:
-    # 1) Token del Microservicio Administrativo
+    # 1) Token de Auth0
     if authorization:
         if not authorization.lower().startswith("bearer "):
             raise HTTPException(401, "El header Authorization debe ser 'Bearer <token>'")
-        if not config.JWT_SECRET:
-            raise HTTPException(500, "El agente no tiene JWT_SECRET configurado")
-        token = authorization.split(" ", 1)[1].strip()
-        try:
-            datos = jwt.decode(token, config.JWT_SECRET, algorithms=["HS256"],
-                               issuer=config.JWT_ISSUER, options={"require": ["sub", "exp"]})
-        except jwt.ExpiredSignatureError:
-            raise HTTPException(401, "El token expiró, vuelve a iniciar sesión")
-        except jwt.InvalidTokenError:
-            raise HTTPException(401, "Token inválido")
-        roles = datos.get("roles") or []
-        if roles and not set(roles) & {"ESTUDIANTE", "ADMIN"}:
+        datos = _validar_token(authorization.split(" ", 1)[1].strip())
+        roles = datos.get(config.AUTH0_ROLES_CLAIM) or []
+        if not {str(r).strip().upper() for r in roles} & {"ESTUDIANTE", "ADMIN"}:
             raise HTTPException(403, "El Tutor IA es solo para estudiantes")
-        return str(datos["sub"])  # id de USUARIO
+        return datos["sub"]  # identificador de Auth0
 
     # 2) Respaldo de desarrollo
     if x_estudiante_id and config.PERMITIR_HEADER_DEV:
